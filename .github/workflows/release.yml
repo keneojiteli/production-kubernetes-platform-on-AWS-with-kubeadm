@@ -72,8 +72,9 @@ jobs:
           load: true
           push: false
           tags: ${{ steps.image.outputs.ref }}
-          cache-from: type=gha,scope=${{ matrix.app.name }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.app.name }}
+          no-cache: true
+          # cache-from: type=gha,scope=${{ matrix.app.name }}
+          # cache-to: type=gha,mode=max,scope=${{ matrix.app.name }}
 
      - name: Scan image
        uses: aquasecurity/trivy-action@v0.36.0
