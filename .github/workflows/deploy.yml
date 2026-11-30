@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ec2-monitoring'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/ec2-monitoring'
     runs-on: ubuntu-latest
     environment: production
 
