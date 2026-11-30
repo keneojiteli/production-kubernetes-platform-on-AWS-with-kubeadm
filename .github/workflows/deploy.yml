@@ -67,7 +67,9 @@ jobs:
               fi
 
               if [[ ! "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-                echo "::error::Invalid or unavailable release SHA"
+                  echo "::error::Expected a full 40-character commit SHA without the sha- prefix"
+                  echo "Received SHA: [$RELEASE_SHA]"
+                  echo "Input length: ${#RELEASE_SHA}"
                 exit 1
               fi
 
