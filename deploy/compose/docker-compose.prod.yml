@@ -138,7 +138,6 @@ services:
 #expose EC2 host metrics
   node-exporter:
     image: prom/node-exporter:v1.11.1
-    # image: quay.io/prometheus/node-exporter:latest
     container_name: node_exporter
     command:
       - "--path.rootfs=/host"
@@ -162,6 +161,12 @@ services:
       - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
       - ./monitoring/secrets:/etc/alertmanager/secrets:ro
       - alertmanager-data:/alertmanager
+    ports:
+      - "127.0.0.1:9093:9093"
+    logging: *default-logging
+    networks:
+      - quiz-network
+    restart: unless-stopped
 
       # alternate short bind-mount syntax
       # - type: bind
@@ -170,13 +175,6 @@ services:
       #   read_only: true
       #   bind:
       #     create_host_path: false # a missing configuration file causes deployment to fail rather than silently creating a directory
-
-    ports:
-      - "127.0.0.1:9093:9093"
-    logging: *default-logging
-    networks:
-      - quiz-network
-    restart: unless-stopped
 
   webhook-receiver:
     # image: ghcr.io/keneojiteli/quiz-webhook-receiver:v1.0.0 # use immutable tags for different builds

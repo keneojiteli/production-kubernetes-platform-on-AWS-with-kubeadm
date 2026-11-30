@@ -1,0 +1,207 @@
+
+name: Deploy Production
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        description: "Release SHA (leave empty to deploy latest successful Release)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+  packages: read
+
+concurrency:
+  group: quiz-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+
+    steps:
+      # - name: Validate release SHA
+      #   shell: bash
+      #   env:
+      #     RELEASE_SHA: ${{ inputs.release_sha }}
+      #   run: |
+      #     [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+
+      - name: Checkout deployment scripts
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name:  Resolve and verify release
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REQUESTED_SHA: ${{ inputs.release_sha }}
+        run: |
+            if [[ -z "$REQUESTED_SHA" ]]; then
+
+                echo "Selecting latest successful Release"
+
+                RELEASE_SHA="$(gh run list \
+                  --workflow release.yml \
+                  --branch main \
+                  --status success \
+                  --limit 1 \
+                  --json headSha \
+                  --jq '.[0].headSha // empty')"
+
+              else
+
+                echo "Selecting explicitly requested release"
+
+                RELEASE_SHA="$REQUESTED_SHA"
+
+              fi
+
+              if [[ ! "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+                echo "::error::Invalid or unavailable release SHA"
+                exit 1
+              fi
+
+              RUN_ID="$(gh run list \
+                --workflow release.yml \
+                --branch main \
+                --commit "$RELEASE_SHA" \
+                --status success \
+                --limit 1 \
+                --json databaseId \
+                --jq '.[0].databaseId // empty')"
+
+              if [[ -z "$RUN_ID" ]]; then
+                echo "::error::No successful Release found"
+                exit 1
+              fi
+
+              echo "Selected release: $RELEASE_SHA"
+              echo "Verified Release run: $RUN_ID"
+
+              echo "sha=$RELEASE_SHA" >> "$GITHUB_OUTPUT"
+              echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Login to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify release images
+        shell: bash
+        env:
+          RELEASE_SHA: ${{ steps.release.outputs.sha }}
+        run: |
+          for IMAGE in \
+            quiz-backend \
+            quiz-frontend \
+            quiz-webhook-receiver
+          do
+            REF="ghcr.io/keneojiteli/${IMAGE}:sha-${RELEASE_SHA}"
+
+            echo "Verifying $REF"
+
+            docker buildx imagetools inspect "$REF" > /dev/null
+          done
+
+      - name: Prepare deployment files
+        shell: bash
+        env:
+          RELEASE_SHA: ${{ steps.release.outputs.sha }}
+        run: |
+          mkdir -p deployment-bundle
+
+          cp deploy/scripts/deploy.sh \
+            deployment-bundle/deploy.sh
+
+          git show \
+            "${RELEASE_SHA}:deploy/compose/docker-compose.prod.yml" \
+            > deployment-bundle/docker-compose.prod.yml
+
+          bash -n deployment-bundle/deploy.sh
+
+          test -s deployment-bundle/docker-compose.prod.yml
+
+      - name: Get GitHub runner IP
+        id: ip
+        shell: bash
+        run: |
+          IP="$(curl -4 --fail --silent --show-error https://checkip.amazonaws.com)"
+          echo "ipv4=$IP" >> "$GITHUB_OUTPUT"
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+            aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+            aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+            aws-region: us-east-1
+
+      - name: Allow SSH from GitHub runner
+        id: ssh_access
+        shell: bash
+        env:
+          SECURITY_GROUP_ID: ${{ secrets.EC2_SECURITY_GROUP_ID }}
+          RUNNER_IP: ${{ steps.ip.outputs.ipv4 }}
+        run: |
+            RULE_ID="$(aws ec2 authorize-security-group-ingress \
+              --group-id "$SECURITY_GROUP_ID" \
+              --protocol tcp \
+              --port 22 \
+              --cidr "${RUNNER_IP}/32" \
+              --query 'SecurityGroupRules[0].SecurityGroupRuleId' \
+              --output text)"
+
+            echo "rule_id=$RULE_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Copy deployment script
+        uses: appleboy/scp-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ubuntu
+          key: ${{ secrets.EC2_SSH_KEY }}
+          fingerprint: ${{ secrets.EC2_HOST_FINGERPRINT }} 
+          source: "deployment-bundle/deploy.sh,deployment-bundle/docker-compose.prod.yml"
+          target: "/tmp/quiz-deploy-${{ github.run_id }}-${{ github.run_attempt }}"
+          strip_components: 1
+
+      - name: Deploy selected release
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          RELEASE_SHA: ${{ steps.release.outputs.sha }}
+          APP_DOMAIN: ${{ vars.APP_DOMAIN }}
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ubuntu
+          key: ${{ secrets.EC2_SSH_KEY }}
+          fingerprint: ${{ secrets.EC2_HOST_FINGERPRINT }}
+          envs: RELEASE_SHA,APP_DOMAIN
+          command_timeout: 15m
+          script: |
+              DEPLOY_DIR="/tmp/quiz-deploy-${{ github.run_id }}-${{ github.run_attempt }}"
+
+              bash "${DEPLOY_DIR}/deploy.sh" \
+                "$RELEASE_SHA" \
+                "$APP_DOMAIN" \
+                "${DEPLOY_DIR}/docker-compose.prod.yml"
+
+      - name: Revoke SSH from GitHub runner
+        if: ${{ always() && steps.ssh_access.outputs.rule_id != '' }}
+        shell: bash
+        env:
+          SECURITY_GROUP_ID: ${{ secrets.EC2_SECURITY_GROUP_ID }}
+          RULE_ID: ${{ steps.ssh_access.outputs.rule_id }}
+        run: |
+          aws ec2 revoke-security-group-ingress \
+            --group-id "$SECURITY_GROUP_ID" \
+            --security-group-rule-ids "$RULE_ID"
