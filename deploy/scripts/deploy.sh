@@ -1,6 +1,5 @@
 # Validate config, pull images, deploy, verify & record deployment
 
-
 #!/usr/bin/env bash
 
 set -Eeuo pipefail
@@ -57,6 +56,20 @@ candidate_compose() {
     compose_with "$CANDIDATE_COMPOSE" "$CANDIDATE_ENV" "$@"
 }
 
+# Retrieve the resolved image for a specific Compose service
+get_service_image() {
+    local compose_command="$1"
+    local service="$2"
+
+    "$compose_command" config --format json |
+        python3 -c '
+import json
+import sys
+
+config = json.load(sys.stdin)
+print(config["services"][sys.argv[1]]["image"])
+' "$service"
+}
 # HTTP health check helper
 
 check_http() {
@@ -274,7 +287,8 @@ declare -A EXPECTED_IMAGES=(
 
 for SERVICE in "${SERVICES[@]}"; do
 
-    ACTUAL_IMAGE="$(candidate_compose config --images "$SERVICE")"
+    # ACTUAL_IMAGE="$(candidate_compose config --images "$SERVICE")"
+    ACTUAL_IMAGE="$(get_service_image candidate_compose "$SERVICE")"
 
     EXPECTED_IMAGE="${EXPECTED_IMAGES[$SERVICE]}"
 
@@ -330,7 +344,8 @@ log "Previous configuration saved: $BACKUP_DIR"
 
 for SERVICE in "${SERVICES[@]}"; do
 
-    OLD_IMAGE="$(current_compose config --images "$SERVICE")"
+    # OLD_IMAGE="$(current_compose config --images "$SERVICE")"
+    OLD_IMAGE="$(get_service_image current_compose "$SERVICE")"
 
     CONTAINER_ID="$(current_compose ps -q "$SERVICE")"
 
