@@ -1,7 +1,6 @@
-# Validate config, pull images, deploy, verify & record deployment
-
 #!/usr/bin/env bash
 
+# Validate config, pull images, deploy, verify & record deployment
 set -Eeuo pipefail
 umask 077
 
