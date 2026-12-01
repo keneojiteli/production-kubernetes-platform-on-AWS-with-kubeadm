@@ -231,12 +231,38 @@ test -d monitoring/grafana/provisioning
 CERT_FILE="certbot/conf/live/${DOMAIN}/fullchain.pem"
 KEY_FILE="certbot/conf/live/${DOMAIN}/privkey.pem"
 
+# 3. Verify existing TLS certificates
+
+CERT_FILE="certbot/conf/live/${DOMAIN}/fullchain.pem"
+KEY_FILE="certbot/conf/live/${DOMAIN}/privkey.pem"
+
 if [[ ! -f "$CERT_FILE" || ! -f "$KEY_FILE" ]]; then
     log "TLS certificate missing. Bootstrap is required."
     exit 1
 fi
 
-log "Existing TLS certificate found"
+if ! openssl x509 \
+    -in "$CERT_FILE" \
+    -noout \
+    -checkend 0
+then
+    log "TLS certificate expired or invalid. Renewal is required."
+    exit 1
+fi
+
+log "Existing TLS certificate is valid"
+
+# Verify HTTPS before modifying production containers
+
+if ! check_http \
+    --resolve "${DOMAIN}:443:127.0.0.1" \
+    "https://${DOMAIN}/nginx-health"
+then
+    log "Existing HTTPS health check failed. Deployment aborted."
+    exit 1
+fi
+
+log "Existing HTTPS health check passed"
 
 # Prevent inherited variables overriding Compose .env
 
