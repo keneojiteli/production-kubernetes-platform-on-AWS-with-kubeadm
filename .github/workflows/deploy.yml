@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/ec2-monitoring'
     runs-on: ubuntu-latest
     environment: production
 
@@ -182,20 +182,32 @@ jobs:
         env:
           RELEASE_SHA: ${{ steps.release.outputs.sha }}
           APP_DOMAIN: ${{ vars.APP_DOMAIN }}
+          GHCR_USERNAME: keneojiteli
+          GHCR_PAT: ${{ secrets.GHCR_PAT }}
         with:
           host: ${{ secrets.EC2_HOST }}
           username: ubuntu
           key: ${{ secrets.EC2_SSH_KEY }}
           fingerprint: ${{ secrets.EC2_HOST_FINGERPRINT }}
-          envs: RELEASE_SHA,APP_DOMAIN
+          envs: RELEASE_SHA,APP_DOMAIN,GHCR_USERNAME,GHCR_PAT
           command_timeout: 15m
           script: |
-              DEPLOY_DIR="/tmp/quiz-deploy-${{ github.run_id }}-${{ github.run_attempt }}"
+            set -euo pipefail
 
-              bash "${DEPLOY_DIR}/deploy.sh" \
-                "$RELEASE_SHA" \
-                "$APP_DOMAIN" \
-                "${DEPLOY_DIR}/docker-compose.prod.yml"
+            echo "Authenticating EC2 to GHCR"
+
+            printf '%s' "$GHCR_PAT" | docker login ghcr.io \
+              --username "$GHCR_USERNAME" \
+              --password-stdin
+
+            unset GHCR_PAT
+
+            DEPLOY_DIR="/tmp/quiz-deploy-${{ github.run_id }}-${{ github.run_attempt }}"
+
+            bash "${DEPLOY_DIR}/deploy.sh" \
+              "$RELEASE_SHA" \
+              "$APP_DOMAIN" \
+              "${DEPLOY_DIR}/docker-compose.prod.yml"
 
       - name: Revoke SSH from GitHub runner
         if: ${{ always() && steps.ssh_access.outputs.rule_id != '' }}
