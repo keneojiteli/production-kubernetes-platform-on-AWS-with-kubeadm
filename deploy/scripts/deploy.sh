@@ -367,11 +367,37 @@ for SERVICE in "${SERVICES[@]}"; do
 
 done
 
-# 7. Pull existing release images
+# 7. Pull existing release images with retries
 
 log "Pulling release ${RELEASE_TAG}"
 
-candidate_compose pull "${SERVICES[@]}"
+for SERVICE in "${SERVICES[@]}"; do
+
+    PULL_SUCCESS=false
+
+    for ATTEMPT in 1 2 3; do
+
+        log "Pulling $SERVICE (attempt $ATTEMPT/3)"
+
+        if candidate_compose pull "$SERVICE"; then
+            PULL_SUCCESS=true
+            log "Successfully pulled $SERVICE"
+            break
+        fi
+
+        if [[ "$ATTEMPT" -lt 3 ]]; then
+            log "Pull failed for $SERVICE. Retrying in 15 seconds."
+            sleep 15
+        fi
+
+    done
+
+    if [[ "$PULL_SUCCESS" != true ]]; then
+        log "ERROR: Failed to pull $SERVICE after 3 attempts"
+        exit 1
+    fi
+
+done
 
 # Ensure pulling did not overwrite a previous image tag
 
