@@ -1,0 +1,64 @@
+name: Debug Release Resolution
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  debug:
+    runs-on: ubuntu-latest
+
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_B_SHA: ddd66df353c7dead7e03bebd2f9984999f96f6d4
+
+    steps:
+      - name: List registered workflows
+        run: gh workflow list --all
+
+      - name: List recent Release runs
+        run: |
+          gh run list \
+            --workflow release.yml \
+            --limit 20 \
+            --json databaseId,headBranch,headSha,status,conclusion
+
+      - name: List successful releases from main
+        run: |
+          gh run list \
+            --workflow release.yml \
+            --branch main \
+            --status success \
+            --limit 20 \
+            --json databaseId,headBranch,headSha,status,conclusion
+
+      - name: Search specifically for Release B
+        run: |
+          gh run list \
+            --workflow release.yml \
+            --commit "$RELEASE_B_SHA" \
+            --limit 20 \
+            --json databaseId,headBranch,headSha,status,conclusion
+
+      - name: Query GitHub REST API directly
+        run: |
+          gh api \
+            "repos/${GH_REPO}/actions/workflows/release.yml/runs?head_sha=${RELEASE_B_SHA}" \
+            --jq '{
+              total_count,
+              runs: [
+                .workflow_runs[] |
+                {
+                  id,
+                  head_branch,
+                  head_sha,
+                  status,
+                  conclusion,
+                  path
+                }
+              ]
+            }'
