@@ -1,5 +1,5 @@
 
-name: Deploy Production
+name: Deploy 
 
 on:
   workflow_dispatch:
@@ -7,6 +7,13 @@ on:
       release_sha:
         description: "Release SHA (leave empty to deploy latest successful Release)"
         required: false
+        type: string
+
+  workflow_call:
+    inputs:
+      release_sha:
+        description: "Release SHA to deploy"
+        required: true
         type: string
 
 permissions:
