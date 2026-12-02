@@ -1,0 +1,26 @@
+# use deploy.sh, reusing a tested operational mechanism instead of duplicating it.
+name: Rollback 
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        description: "Previously verified release SHA to restore"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+  packages: read
+
+jobs:
+  rollback:
+    if: github.ref == 'refs/heads/main'
+
+    uses: ./.github/workflows/deploy.yml
+
+    with:
+      release_sha: ${{ inputs.release_sha }}
+
+    secrets: inherit
