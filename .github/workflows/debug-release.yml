@@ -2,6 +2,11 @@ name: Debug Release Resolution
 
 on:
   workflow_dispatch:
+    inputs:
+      release_sha:
+        description: "Release SHA (leave empty to select latest)"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -11,54 +16,60 @@ jobs:
   debug:
     runs-on: ubuntu-latest
 
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      GH_REPO: ${{ github.repository }}
-      RELEASE_B_SHA: ddd66df353c7dead7e03bebd2f9984999f96f6d4
-
     steps:
-      - name: List registered workflows
-        run: gh workflow list --all
-
-      - name: List recent Release runs
+      - name: Resolve and verify release
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          REQUESTED_SHA: ${{ inputs.release_sha }}
         run: |
-          gh run list \
-            --workflow release.yml \
-            --limit 20 \
-            --json databaseId,headBranch,headSha,status,conclusion
+          set -Eeuo pipefail
 
-      - name: List successful releases from main
-        run: |
-          gh run list \
-            --workflow release.yml \
-            --branch main \
-            --status success \
-            --limit 20 \
-            --json databaseId,headBranch,headSha,status,conclusion
+          # Validate explicitly requested SHA
+          if [[ -n "$REQUESTED_SHA" ]] &&
+             [[ ! "$REQUESTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::Invalid release SHA"
+              exit 1
+          fi
 
-      - name: Search specifically for Release B
-        run: |
-          gh run list \
-            --workflow release.yml \
-            --commit "$RELEASE_B_SHA" \
-            --limit 20 \
-            --json databaseId,headBranch,headSha,status,conclusion
+          # Retrieve Release workflow runs
+          RELEASE_RUNS="$(gh api --paginate \
+              "repos/${GH_REPO}/actions/workflows/release.yml/runs?per_page=100" |
+              jq -s '[.[].workflow_runs[]]')"
 
-      - name: Query GitHub REST API directly
-        run: |
-          gh api \
-            "repos/${GH_REPO}/actions/workflows/release.yml/runs?head_sha=${RELEASE_B_SHA}" \
-            --jq '{
-              total_count,
-              runs: [
-                .workflow_runs[] |
-                {
-                  id,
-                  head_branch,
-                  head_sha,
-                  status,
-                  conclusion,
-                  path
-                }
+          # Select a successful release from main
+          SELECTED_RUN="$(jq -c \
+              --arg sha "$REQUESTED_SHA" '
+              [
+                  .[] |
+                  select(
+                      .head_branch == "main" and
+                      .status == "completed" and
+                      .conclusion == "success" and
+                      ($sha == "" or .head_sha == $sha)
+                  )
               ]
-            }'
+              | sort_by(.created_at, .id)
+              | last // empty
+              ' <<< "$RELEASE_RUNS")"
+
+          if [[ -z "$SELECTED_RUN" ]]; then
+              echo "::error::No successful Release found"
+              exit 1
+          fi
+
+          RELEASE_SHA="$(jq -r '.head_sha' <<< "$SELECTED_RUN")"
+          RUN_ID="$(jq -r '.id' <<< "$SELECTED_RUN")"
+
+          if [[ ! "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::Invalid resolved release SHA"
+              exit 1
+          fi
+
+          echo "Selected release: $RELEASE_SHA"
+          echo "Verified Release run: $RUN_ID"
+
+          echo "sha=$RELEASE_SHA" >> "$GITHUB_OUTPUT"
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
