@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       release_sha:
-        description: "Release SHA (leave empty to deploy latest successful Release)"
+        description: "Release SHA (leave empty to deploy latest successful Release from main)"
         required: false
         type: string
 
@@ -27,7 +27,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/ec2-monitoring'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: production
 
@@ -46,59 +46,63 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name:  Resolve and verify release
+      # replace step with know working solution from debug-release test
+      - name: Resolve and verify release
         id: release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           REQUESTED_SHA: ${{ inputs.release_sha }}
         run: |
-            if [[ -z "$REQUESTED_SHA" ]]; then
+          set -Eeuo pipefail
 
-                echo "Selecting latest successful Release"
+          # Validate explicitly requested SHA
+          if [[ -n "$REQUESTED_SHA" ]] &&
+             [[ ! "$REQUESTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::Invalid release SHA"
+              exit 1
+          fi
 
-                RELEASE_SHA="$(gh run list \
-                  --workflow release.yml \
-                  --branch main \
-                  --status success \
-                  --limit 1 \
-                  --json headSha \
-                  --jq '.[0].headSha // empty')"
+          # Retrieve Release workflow runs
+          RELEASE_RUNS="$(gh api --paginate \
+              "repos/${GH_REPO}/actions/workflows/release.yml/runs?per_page=100" |
+              jq -s '[.[].workflow_runs[]]')"
 
-              else
+          # Select a successful release from main
+          SELECTED_RUN="$(jq -c \
+              --arg sha "$REQUESTED_SHA" '
+              [
+                  .[] |
+                  select(
+                      .head_branch == "main" and
+                      .status == "completed" and
+                      .conclusion == "success" and
+                      ($sha == "" or .head_sha == $sha)
+                  )
+              ]
+              | sort_by(.created_at, .id)
+              | last // empty
+              ' <<< "$RELEASE_RUNS")"
 
-                echo "Selecting explicitly requested release"
+          if [[ -z "$SELECTED_RUN" ]]; then
+              echo "::error::No successful Release found"
+              exit 1
+          fi
 
-                RELEASE_SHA="$REQUESTED_SHA"
+          RELEASE_SHA="$(jq -r '.head_sha' <<< "$SELECTED_RUN")"
+          RUN_ID="$(jq -r '.id' <<< "$SELECTED_RUN")"
 
-              fi
+          if [[ ! "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::Invalid resolved release SHA"
+              exit 1
+          fi
 
-              if [[ ! "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-                  echo "::error::Expected a full 40-character commit SHA without the sha- prefix"
-                  echo "Received SHA: [$RELEASE_SHA]"
-                  echo "Input length: ${#RELEASE_SHA}"
-                exit 1
-              fi
+          echo "Selected release: $RELEASE_SHA"
+          echo "Verified Release run: $RUN_ID"
 
-              RUN_ID="$(gh run list \
-                --workflow release.yml \
-                --branch main \
-                --commit "$RELEASE_SHA" \
-                --status success \
-                --limit 1 \
-                --json databaseId \
-                --jq '.[0].databaseId // empty')"
-
-              if [[ -z "$RUN_ID" ]]; then
-                echo "::error::No successful Release found"
-                exit 1
-              fi
-
-              echo "Selected release: $RELEASE_SHA"
-              echo "Verified Release run: $RUN_ID"
-
-              echo "sha=$RELEASE_SHA" >> "$GITHUB_OUTPUT"
-              echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "sha=$RELEASE_SHA" >> "$GITHUB_OUTPUT"
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
 
       - name: Login to GHCR
         uses: docker/login-action@v4
